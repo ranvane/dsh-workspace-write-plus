@@ -1,5 +1,17 @@
 # 工作区修改++
 
+## 这个仓库是什么
+
+这是 [yzxxy010/dsh-workspace-write-plus](https://github.com/yzxxy010/dsh-workspace-write-plus) 的**修改版**，维护在 [ranvane/dsh-workspace-write-plus](https://github.com/ranvane/dsh-workspace-write-plus)，公开可读。
+
+- **上游**：原作者 yzxxy010 的插件，提供第四档权限预设「工作区修改++」。
+- **为什么有这个仓库**：DSH 升到 `0.2.x` 后改了 Settings 与客户端插槽的 API，上游版本在设置页读不到配置，所以这里按新 API 重写了宿主半侧与浏览器半侧，并修了保存流程。逐项差异见 [ADAPTATION.md](./ADAPTATION.md)。
+- **和上游的关系**：功能定位一致，代码已经分叉。上游若继续更新，不会自动合并到这里；遇到问题请提到本仓库的 Issues，而不是上游。
+
+只想要插件本身、不关心这段来历的，直接看下面的「安装」。
+
+## 它解决什么问题
+
 Windows 上用 DeepSeek Harness，一跑 `git` 就炸：
 
 ```
@@ -12,25 +24,31 @@ fatal error - couldn't create signal pipe, Win32 error 5
 
 它不是「完全访问」。不想把整个磁盘交给模型的时候用这一档。
 
+> **版本要求：DSH `>= 0.2.2-rc.1`。** 0.2.x 改了 Settings 与客户端插槽的 API，本仓库的 0.3.0 已按新 API 重写；旧版 0.2.0 在 0.2.x 宿主上设置页会读不到配置。迁移细节见 [ADAPTATION.md](./ADAPTATION.md)。
+
 ## 安装
 
+从本仓库安装：
+
 ```sh
-dsh plugin --profile web add https://github.com/yzxxy010/dsh-workspace-write-plus
+dsh plugin --profile web add https://github.com/ranvane/dsh-workspace-write-plus
 ```
 
 装完重启一次 DSH。输入框旁边的权限选择器里会出现 **工作区修改++**，命令是 `/permission workspace-write++`。
+
+想改代码自己用，先 fork 本仓库，再把上面的 URL 换成你自己的账号。改完的版本请自行改 `package.json` 里的 `name`，否则会和本仓库的安装记录撞名。
 
 ## 怎么用
 
 1. 选中 **工作区修改++**
 2. 该 `git`、该跑脚本就直接跑
-3. 想放行别的程序，打开 **设置 → 工作区修改++**
+3. 想放行别的程序，打开 **设置 → 工作区修改++**，或到插件页展开「工作区修改++」卡片
 
 默认已经放行了 `bash` 和 `pwsh`。Windows 上 Git Bash 往往是从 PowerShell 拉起来的，两个都要放，子进程才不会继续继承受限令牌。
 
 ## 放行规则
 
-设置页是一份可增删的名单，一行一条。改完立刻生效，存在 DSH 自己的设置里，重启还在。
+设置页是一份可增删的名单，一行一条。改完立刻生效，值通过 DSH 的插件配置表单写入当前 profile 的补丁，重启还在。
 
 | 你写下的 | 实际匹配 |
 |---|---|
@@ -57,6 +75,29 @@ dsh plugin --profile web add https://github.com/yzxxy010/dsh-workspace-write-plu
 | 工作区写入 | 只能写工作区 | 包裹，Windows 上 Git Bash 会挂 | 要问 |
 | **工作区修改++** | 只能写工作区 | 命中规则的程序跳过 | 不问 |
 | 完全访问 | 不限制 | 不包裹 | 不问 |
+
+## 目录结构
+
+```
+dsh-workspace-write-plus/
+├── src/
+│   ├── index.js          # 宿主半侧：预设注入、进程沙箱放行、fs 放行、系统提示词
+│   └── client.js         # 浏览器半侧：设置页与插件页卡片
+├── cordis.patch.yml      # 覆盖权限预设表 + 插入插件行
+├── dsh.plugin.json       # 插件清单
+├── package.json
+├── README.md
+├── ADAPTATION.md         # 0.2.x API 迁移说明
+└── LICENSE
+```
+
+## 更新日志
+
+- **文档（2026-11-25）**：开头补上「这个仓库是什么」——上游来源、分叉原因、与上游的关系；安装命令改为本仓库的固定地址，去掉 `<你的账号>` 占位符。
+- **0.3.1（2026-11-24）**：修复保存。写入前跳过无变化的提交，写入期间禁用控件，失败时保留草稿并显示原因；只读 profile 给出提示。新增「保存失败排查」到 `ADAPTATION.md`。
+- **0.3.0（2026-11-24）**：适配 DSH 0.2.x。Settings 改为 `Config` + `.volatile()` 派生表单，客户端改用 `ctx.configForms` 与 `plugins.item` 插槽；删除 `settings.register/get`、`settingsScope` 依赖；修正默认放行名单里误写成 `python` 的笔误；新增 `ADAPTATION.md`。
+- **0.2.0**：加入「工作区外写文件」开关与通配符放行规则。
+- **0.1.x**：首个可用版本，提供第四档权限预设。
 
 ## 许可
 

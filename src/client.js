@@ -1,10 +1,13 @@
 /**
  * dsh-workspace-write-plus — browser half (hand-written ModuleLoader bundle).
  *
- * Registers a first-class Settings page (settings.section) and a Plugins-tab
- * card. Hard-injects only slots + locale so the nav row appears even if the
- * settingsScope service is late.
+ * 适配说明（DSH 0.2.x）：
+ * - `settingsScope` 服务已删除，改用 `ctx.configForms.get(<Loader 行 id>)` 读写
+ *   由插件 Config schema 派生的表单字段。
+ * - 插件页卡片 slot 由 `settings.plugin.item` 改名为 `plugins.item`。
+ * - Settings 分区仍用 `settings.section`，label 用 thunk 便于跟随语言切换。
  */
+
 window.__ModuleLoader__.load({
   id: "dsh-workspace-write-plus",
   factory: function (require) {
@@ -19,9 +22,11 @@ window.__ModuleLoader__.load({
 
     var TAG = "[workspace-write-plus/client]"
     var NS = "workspaceWritePlus"
-    var SETTINGS_NAMESPACE = "workspace-write-plus"
+    /** profile 里的 Loader 行 id；Settings 表单按它取配置。 */
+    var ENTRY_ID = "workspace-write-plus"
     var STYLE_ID = "dsh-workspace-write-plus-style"
     var DISPLAY_NAME = "工作区修改++"
+    var DEFAULT_RULES = ["bash", "pwsh"]
 
     var zh = {
       nav: DISPLAY_NAME,
@@ -31,14 +36,17 @@ window.__ModuleLoader__.load({
       "allow.help": "不带斜杠只比文件名：bash 能匹配任意目录的 bash.exe。带斜杠或通配符比完整路径：* 不跨目录，** 跨任意多层。",
       "allow.add": "添加规则",
       "allow.remove": "删除",
-      "allow.placeholder": "例如 bash、pwsh、aa、**/Git/bin/bash.exe",
+      "allow.placeholder": "例如 python、bash、pwsh、aa、**/Git/bin/bash.exe",
       "allow.empty": "没有规则时，所有程序仍走进程沙箱。",
       "allow.fs": "工作区外写文件",
       "allow.fsHint": "危险：让 write/edit 也按 full 放行。默认保留工作区边界。",
       cardDesc: "用通配符配置「工作区修改++」放行的进程沙箱",
-      error: "写入失败",
+      error: "保存失败",
+      errorHint: "Host 拒绝了这次写入。请确认已重启 DSH 让宿主半侧加载新代码；仍失败请查看宿主日志。",
+      readonly: "当前 profile 的配置是只读的，无法保存改动。",
       hint: "在输入框权限选择器里选「工作区修改++」，或使用 /permission workspace-write++。",
       loading: "正在读取设置…",
+      unavailable: "该插件当前未加载，暂时无法配置。",
     }
 
     var en = {
@@ -49,14 +57,17 @@ window.__ModuleLoader__.load({
       "allow.help": "No slash: match the executable basename (bash matches any bash.exe). With slashes or wildcards: match the full path. * stays in one segment; ** crosses directories.",
       "allow.add": "Add rule",
       "allow.remove": "Remove",
-      "allow.placeholder": "e.g. bash, pwsh, aa, **/Git/bin/bash.exe",
+      "allow.placeholder": "e.g. python, bash, pwsh, aa, **/Git/bin/bash.exe",
       "allow.empty": "With no rules, every process still goes through the sandbox.",
       "allow.fs": "Write outside the workspace",
       "allow.fsHint": "Dangerous: also treat write/edit as full access. Off by default.",
       cardDesc: "Wildcard process-sandbox bypasses for 工作区修改++",
-      error: "write failed",
+      error: "save failed",
+      errorHint: "The Host refused this write. Restart DSH so the host half loads the new code, then retry; if it still fails, check the host log.",
+      readonly: "This profile's configuration is read-only, so changes cannot be saved.",
       hint: "Pick 工作区修改++ in the composer permission control, or run /permission workspace-write++.",
       loading: "Loading settings…",
+      unavailable: "This plugin is not loaded right now, so it cannot be configured.",
     }
 
     var CSS = [
@@ -74,11 +85,12 @@ window.__ModuleLoader__.load({
       ".wwp-ruleBtn,.wwp-addBtn{appearance:none;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;padding:6px 10px;cursor:pointer}",
       ".wwp-addBtn{margin-top:8px;align-self:flex-start}",
       ".wwp-error{margin:0;font-size:12px;color:var(--dsw-alias-status-danger,#e5484d)}",
-      ".wwp-plugin{list-style:none;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-3);padding:14px 16px;display:flex;flex-direction:column;gap:8px}",
-      ".wwp-plugin .name{font-size:15px;font-weight:600}",
-      ".wwp-plugin .desc{font-size:13px;color:var(--dsw-alias-label-tertiary)}",
     ].join("\n")
 
+    /**
+     * 注入本插件的样式表；返回清理函数。
+     * @returns {Function} 移除 style 标签的清理函数。
+     */
     function ensureStyles() {
       try {
         if (typeof document === "undefined" || typeof document.getElementById !== "function") return function () {}
@@ -95,54 +107,65 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function translator(locale) {
-      try {
-        if (locale && typeof locale.bind === "function") return locale.bind(NS)
-      } catch (error) { /* fall through */ }
-      return function (key) { return zh[key] || key }
-    }
-
-    function bindScope(ctx) {
-      try {
-        var settingsScope = ctx.get("settingsScope")
-        if (settingsScope && typeof settingsScope.bind === "function") {
-          return settingsScope.bind({ namespace: SETTINGS_NAMESPACE })
-        }
-      } catch (error) {
-        console.warn(TAG + " settingsScope.bind failed:", error && error.message ? error.message : error)
-      }
-      return null
-    }
-
-    function useScope(scope) {
-      var tickState = useState(0)
-      var tick = tickState[0]
-      var bump = tickState[1]
-      var errorState = useState("")
-      var error = errorState[0]
-      var setError = errorState[1]
-      void tick
-      var snap = { status: "unavailable", value: {} }
-      try {
-        if (scope && typeof scope.getSnapshot === "function") snap = scope.getSnapshot()
-      } catch (error_) { /* keep unavailable */ }
+    /**
+     * 订阅一个 ConfigForm 的快照。
+     * @param {object} form ctx.configForms.get() 返回的表单控制器。
+     * @returns {object} 当前快照 `{status, value, revision, writable}`。
+     */
+    function useFormSnapshot(form) {
+      var state = useState(function () { return form.getSnapshot() })
+      var snap = state[0]
+      var setSnap = state[1]
       useEffect(function () {
-        if (!scope || typeof scope.subscribe !== "function") return
-        try {
-          return scope.subscribe(function () { bump(function (n) { return n + 1 }) })
-        } catch (error_) { return undefined }
-      }, [scope])
-      function write(field, next) {
-        if (!scope || typeof scope.set !== "function") return
+        setSnap(form.getSnapshot())
+        return form.subscribe(function () { setSnap(form.getSnapshot()) })
+      }, [form])
+      return snap
+    }
+
+    /**
+     * 把表单写入包装成带错误提示的写操作。
+     * @param {object} form 表单控制器。
+     * @param {Function} setError 错误文本设置器。
+     * @returns {Function} `(field, value) => Promise<boolean>`：true 表示 Host 已接受。
+     */
+    function useWriter(form, setError) {
+      return function (field, value) {
         setError("")
-        scope.set(field, next)
-          .then(function () { bump(function (n) { return n + 1 }) })
-          .catch(function (err) {
-            bump(function (n) { return n + 1 })
-            setError(String(err && err.message ? err.message : err))
-          })
+        return form.set(field, value).then(function (accepted) {
+          if (!accepted) setError("Host refused the write")
+          return accepted === true
+        }).catch(function (error) {
+          setError(String(error && error.message ? error.message : error))
+          return false
+        })
       }
-      return { snap: snap, error: error, write: write }
+    }
+
+    /**
+     * 从表单值里取规则数组，缺省时回退默认规则。
+     * @param {object} value 表单值。
+     * @returns {string[]} 规则数组。
+     */
+    function rulesFromValue(value) {
+      if (value && Array.isArray(value.rules)) {
+        return value.rules.map(function (item) { return String(item || "") })
+      }
+      return DEFAULT_RULES.slice()
+    }
+
+    /**
+     * 判断两个规则数组是否等价（用于跳过无变化的写入，避免重叠写造成版本冲突）。
+     * @param {string[]} left 规则数组。
+     * @param {string[]} right 规则数组。
+     * @returns {boolean} 是否等价。
+     */
+    function sameRules(left, right) {
+      if (left.length !== right.length) return false
+      for (var index = 0; index < left.length; index += 1) {
+        if (left[index] !== right[index]) return false
+      }
+      return true
     }
 
     function CheckRow(props) {
@@ -151,6 +174,7 @@ window.__ModuleLoader__.load({
           id: props.id,
           type: "checkbox",
           checked: !!props.checked,
+          disabled: !!props.disabled,
           onChange: function (event) { props.onToggle(event.target.checked) },
         }),
         E("label", { htmlFor: props.id },
@@ -160,31 +184,47 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function rulesFromValue(value) {
-      if (value && Array.isArray(value.rules)) {
-        return value.rules.map(function (item) { return String(item || "") })
-      }
-      var rules = []
-      if (!value || value.allowBash !== false) rules.push("bash")
-      if (!value || value.allowPwsh !== false) rules.push("pwsh")
-      if (value && value.allowCmd === true) rules.push("cmd")
-      return rules.length > 0 ? rules : ["bash", "pwsh"]
-    }
-
+    /**
+     * 规则编辑器：编辑草稿、失焦或回车提交。
+     *
+     * 写入策略：
+     * - 与当前已保存值相同则跳过，避免 blur/click 重叠写导致版本冲突；
+     * - 只有 Host 接受后才清空草稿，失败时保留用户输入并显示原因；
+     * - 写入期间禁用控件，避免并发写。
+     * @param {object} props `{t, value, write, disabled}`。
+     * @returns {object} React 元素。
+     */
     function AllowList(props) {
       var t = props.t
       var value = props.value || {}
       var write = props.write
+      var disabled = props.disabled === true
       var rules = rulesFromValue(value)
       var draftState = useState(null)
       var draft = draftState[0]
       var setDraft = draftState[1]
+      var savingState = useState(false)
+      var saving = savingState[0]
+      var setSaving = savingState[1]
       var shown = draft || rules
+      var locked = disabled || saving
 
+      /**
+       * 提交一组规则；成功才丢弃草稿。
+       * @param {string[]} next 当前显示的规则（含空行）。
+       */
       function commit(next) {
         var cleaned = next.map(function (item) { return String(item || "").trim() }).filter(function (item) { return item.length > 0 })
-        setDraft(null)
-        write("rules", cleaned)
+        // 没有真实变化就不写，避免连续 blur/click 触发重叠写入。
+        if (sameRules(cleaned, rules)) {
+          setDraft(null)
+          return
+        }
+        setSaving(true)
+        write("rules", cleaned).then(function (accepted) {
+          setSaving(false)
+          if (accepted) setDraft(null)
+        })
       }
 
       function changeAt(index, text) {
@@ -196,6 +236,7 @@ window.__ModuleLoader__.load({
       function removeAt(index) {
         var next = shown.slice()
         next.splice(index, 1)
+        setDraft(next)
         commit(next)
       }
 
@@ -208,6 +249,7 @@ window.__ModuleLoader__.load({
             E("input", {
               type: "text",
               value: rule,
+              disabled: locked,
               placeholder: t("allow.placeholder"),
               onChange: function (event) { changeAt(index, event.target.value) },
               onBlur: function () { commit(shown) },
@@ -221,6 +263,7 @@ window.__ModuleLoader__.load({
             E("button", {
               type: "button",
               className: "wwp-ruleBtn",
+              disabled: locked,
               onClick: function () { removeAt(index) },
             }, t("allow.remove"))
           )
@@ -228,6 +271,7 @@ window.__ModuleLoader__.load({
         E("button", {
           type: "button",
           className: "wwp-addBtn",
+          disabled: locked,
           onClick: function () {
             var next = shown.concat([""])
             setDraft(next)
@@ -236,6 +280,7 @@ window.__ModuleLoader__.load({
         E(CheckRow, {
           id: props.idPrefix + "-fs",
           checked: value.allowFsOutside === true,
+          disabled: locked,
           title: t("allow.fs"),
           hint: t("allow.fsHint"),
           onToggle: function (on) { write("allowFsOutside", on) },
@@ -243,40 +288,64 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Settings 分区整页。
+     * @param {object} props `{t, form}`。
+     * @returns {object} React 元素。
+     */
     function SettingsPage(props) {
-      var t = typeof props.t === "function" ? props.t : function (key) { return zh[key] || key }
-      var bound = useScope(props.scope)
-      var ready = bound.snap.status === "ready"
-      var value = ready ? (bound.snap.value || {}) : { rules: ["bash", "pwsh"], allowFsOutside: false }
+      var t = props.t
+      var form = props.form
+      var snap = useFormSnapshot(form)
+      var errorState = useState("")
+      var write = useWriter(form, errorState[1])
+      var ready = snap.status === "ready"
+      var value = ready ? (snap.value || {}) : {}
+      var readOnly = ready && snap.writable === false
       return E("div", { className: "wwp-page" },
         E("p", { className: "wwp-lead" }, t("lead")),
-        E(AllowList, { t: t, value: value, write: bound.write, idPrefix: "wwp-page" }),
-        ready ? null : E("p", { className: "wwp-lead" }, t("loading")),
-        bound.error ? E("p", { className: "wwp-error" }, t("error") + ": " + bound.error) : null,
+        E(AllowList, { t: t, value: value, write: write, disabled: !ready || readOnly, idPrefix: "wwp-page" }),
+        snap.status === "loading" ? E("p", { className: "wwp-lead" }, t("loading")) : null,
+        snap.status === "unavailable" ? E("p", { className: "wwp-lead" }, t("unavailable")) : null,
+        readOnly ? E("p", { className: "wwp-lead" }, t("readonly")) : null,
+        errorState[0] ? E("p", { className: "wwp-error" }, t("error") + ": " + errorState[0] + " — " + t("errorHint")) : null,
         E("p", { className: "wwp-lead" }, t("hint"))
       )
     }
 
+    /**
+     * 插件页卡片：`summary` 只渲染一行说明，`page` 渲染表单。
+     * @param {object} props `{t, view, form}`。
+     * @returns {object} React 元素或字符串。
+     */
     function PluginCard(props) {
-      var t = typeof props.t === "function" ? props.t : function (key) { return zh[key] || key }
-      var bound = useScope(props.scope)
-      var ready = bound.snap.status === "ready"
-      var value = ready ? (bound.snap.value || {}) : { rules: ["bash", "pwsh"], allowFsOutside: false }
-      return E("li", { className: "wwp-plugin" },
-        E("span", { className: "name" }, t("title")),
-        E("span", { className: "desc" }, t("cardDesc")),
-        E(AllowList, { t: t, value: value, write: bound.write, idPrefix: "wwp-plugin" }),
-        ready ? null : E("p", { className: "wwp-lead" }, t("loading")),
-        bound.error ? E("p", { className: "wwp-error" }, t("error") + ": " + bound.error) : null
+      var t = props.t
+      var form = props.form
+      // hooks 必须无条件调用：同一实例在 summary/page 之间切换时不能改变 hook 顺序。
+      var snap = useFormSnapshot(form)
+      var errorState = useState("")
+      var write = useWriter(form, errorState[1])
+      if (props.view === "summary") return t("cardDesc")
+      var ready = snap.status === "ready"
+      var value = ready ? (snap.value || {}) : {}
+      var readOnly = ready && snap.writable === false
+      return E("div", { className: "wwp-page" },
+        E(AllowList, { t: t, value: value, write: write, disabled: !ready || readOnly, idPrefix: "wwp-plugin" }),
+        snap.status === "loading" ? E("p", { className: "wwp-lead" }, t("loading")) : null,
+        snap.status === "unavailable" ? E("p", { className: "wwp-lead" }, t("unavailable")) : null,
+        readOnly ? E("p", { className: "wwp-lead" }, t("readonly")) : null,
+        errorState[0] ? E("p", { className: "wwp-error" }, t("error") + ": " + errorState[0] + " — " + t("errorHint")) : null
       )
     }
 
     exports.name = "dsh-workspace-write-plus/client"
-    exports.inject = ["slots", "locale"]
+    exports.inject = ["slots", "locale", "configForms"]
 
     exports.apply = function (ctx) {
-      var scope = bindScope(ctx)
-      var t = translator(ctx.locale)
+      var t = ctx.locale.bind(NS)
+      var form = ctx.configForms.get(ENTRY_ID)
+      // 便于在浏览器控制台确认加载的是新版客户端 bundle。
+      try { console.info(TAG + " v0.3.1 entry=" + ENTRY_ID) } catch (error) { /* ignore */ }
 
       ctx.effect(function () {
         var disposeStyle = ensureStyles()
@@ -292,36 +361,39 @@ window.__ModuleLoader__.load({
         }
       }, "dsh-workspace-write-plus: styles, dictionaries")
 
-      var slots = ctx.slots
-      var disposeSection = slots.inject("settings.section", function () {
-        return slots.register({
-          name: "settings.section",
-          id: "workspace-write-plus",
-          order: 24,
-          locale: NS,
-          label: DISPLAY_NAME,
-        }, function Page() {
-          return E(SettingsPage, { t: t, scope: bindScope(ctx) || scope })
-        })
-      })
-
-      var disposeCard = slots.inject("settings.plugin.item", function () {
-        return slots.register({
-          name: "settings.plugin.item",
-          key: SETTINGS_NAMESPACE,
-          locale: NS,
-          inject: function () { return { scope: bindScope(ctx) || scope } },
-        }, function Card(props) {
-          return E(PluginCard, props)
-        })
-      })
-
+      // Host 服务该 entry 时才注册页面，避免在未加载的部署里留下空壳。
       ctx.effect(function () {
-        return function () {
-          try { if (typeof disposeSection === "function") disposeSection() } catch (error) { /* best effort */ }
-          try { if (typeof disposeCard === "function") disposeCard() } catch (error) { /* best effort */ }
-        }
-      }, "dsh-workspace-write-plus: slots")
+        return ctx.configForms.whileServed([ENTRY_ID], function () {
+          var disposeSection = ctx.slots.inject("settings.section", function () {
+            return ctx.slots.register({
+              name: "settings.section",
+              id: ENTRY_ID,
+              order: 24,
+              label: function () { return t("nav") },
+              locale: NS,
+            }, function Page() {
+              return E(SettingsPage, { t: t, form: form })
+            })
+          })
+
+          var disposeCard = ctx.slots.inject("plugins.item", function () {
+            return ctx.slots.register({
+              name: "plugins.item",
+              id: ENTRY_ID,
+              order: 24,
+              label: function () { return t("title") },
+              locale: NS,
+            }, function Card(props) {
+              return E(PluginCard, { t: t, form: form, view: props.view })
+            })
+          })
+
+          return function () {
+            try { if (typeof disposeSection === "function") disposeSection() } catch (error) { /* best effort */ }
+            try { if (typeof disposeCard === "function") disposeCard() } catch (error) { /* best effort */ }
+          }
+        })
+      }, "dsh-workspace-write-plus: pages")
     }
 
     return module.exports

@@ -1,51 +1,29 @@
 /**
- * dsh-workspace-write-plus — host half.
+ * dsh-workspace-write-plus — host half (DSH 0.2.x API).
  *
- * The bundle patch inserts `workspace-write++` into ctx.permissionPresets so
- * the official picker / `/permission` command treat it like the other three.
- * This plugin then skips process-sandbox wrapping for allowlisted executables
- * while that preset is selected (Git Bash / MSYS mmap, named pipes).
+ * 适配说明：
+ * - 新版 Settings 不再提供 `register(namespace, schema)` / `get(namespace)`，
+ *   插件改为导出 `Config`（字段带 `.volatile()`），由 Loader 的配置行自动派生表单，
+ *   业务代码通过 `config.<field>.get()` 读取实时值。
+ * - `sandbox.confine(argv, policy, signal)` 仍是进程沙箱入口，这里在选中
+ *   `workspace-write++` 且命中放行规则时直接返回未包装的 argv。
+ * - `permissionPresets.presets` 仍是普通对象，可在运行时补齐预设表。
  */
 
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import z from '@deepseek-ai/schemastery'
 
 export const name = 'dsh-workspace-write-plus'
 
 export const inject = ['sandbox', 'permissionPresets']
 
-function peerBases() {
-  const bases = [import.meta.url]
-  try { bases.push(pathToFileURL(join(process.cwd(), 'package.json')).href) } catch { /* ignore */ }
-  const home = process.env.DSH_HOME
-  if (home) {
-    try { bases.push(pathToFileURL(join(home, 'profiles', 'web', 'package.json')).href) } catch { /* ignore */ }
-  }
-  try {
-    bases.push(pathToFileURL(join(process.env.APPDATA || '', 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')).href)
-  } catch { /* ignore */ }
-  return bases
-}
-
-async function importPeer(specifier) {
-  let last
-  for (const base of peerBases()) {
-    try {
-      const resolved = createRequire(base).resolve(specifier)
-      return await import(pathToFileURL(resolved).href)
-    } catch (error) {
-      last = error
-    }
-  }
-  throw last
-}
-
+/** 正式预设的 table key。 */
 export const PRESET_ID = 'workspace-write++'
+/** 本插件在 profile 里的 Loader 行 id，同时是 Settings 的 namespace。 */
 export const SETTINGS_NAMESPACE = 'workspace-write-plus'
 
 const TAG = '[workspace-write-plus]'
 
+/** 预设的旋钮组合：工作区可写 + 不弹审批。 */
 const PLUS_SPEC = {
   sandbox: 'workspace-write',
   approval: 'never',
@@ -53,16 +31,44 @@ const PLUS_SPEC = {
   description: '可写工作区；放行的 Shell 跳过进程沙箱（Git Bash / MSYS 可用），不弹审批。',
 }
 
+/** 默认放行的可执行文件名。 */
 const DEFAULT_RULES = ['bash', 'pwsh']
 
+/**
+ * 插件配置 schema。
+ *
+ * 字段必须声明 `.volatile()`，Settings 才会把它们投影成可热更新的表单字段；
+ * 写入后 `apply` 不需要重启即可读到新值。
+ */
+export const Config = z.object({
+  rules: z.array(z.string()).default(DEFAULT_RULES).volatile(),
+  allowFsOutside: z.boolean().default(false).volatile(),
+})
+
+/**
+ * 归一化路径：统一分隔符、去掉重复斜杠、转小写。
+ * @param {unknown} value 原始路径。
+ * @returns {string} 归一化后的路径。
+ */
 function normalizePath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/+/g, '/').trim().toLowerCase()
 }
 
+/**
+ * 去掉 Windows 可执行文件后缀，便于 `bash` 匹配 `bash.exe`。
+ * @param {unknown} value 可执行文件名或路径。
+ * @returns {string} 去掉 `.exe` 的结果。
+ */
 function stripExe(value) {
   return String(value || '').replace(/\.exe$/i, '')
 }
 
+/**
+ * 把通配符规则编译成正则。
+ * `*` 不跨目录，`**` 跨任意多层目录。
+ * @param {unknown} pattern 通配符规则。
+ * @returns {RegExp} 以 `$` 结尾的锚定正则。
+ */
 function globToRegExp(pattern) {
   let out = '^'
   let i = 0
@@ -90,12 +96,24 @@ function globToRegExp(pattern) {
   return new RegExp(out + '$')
 }
 
+/**
+ * 取归一化路径的最后一段。
+ * @param {unknown} path 路径。
+ * @returns {string} 文件名。
+ */
 function basenameOf(path) {
   const norm = normalizePath(path)
   const parts = norm.split('/')
   return parts[parts.length - 1] || norm
 }
 
+/**
+ * 判断一条规则是否命中可执行文件。
+ * 无斜杠的规则只比文件名；带斜杠或通配符的规则比完整路径。
+ * @param {string} rule 放行规则。
+ * @param {string} argv0 实际执行的可执行文件。
+ * @returns {boolean} 是否命中。
+ */
 export function matchRule(rule, argv0) {
   const raw = normalizePath(rule)
   if (!raw) return false
@@ -119,31 +137,38 @@ export function matchRule(rule, argv0) {
   return false
 }
 
-function rulesFromValue(value) {
-  if (value && Array.isArray(value.rules)) {
-    return value.rules.map((item) => String(item || '').trim()).filter(Boolean)
-  }
-  if (!value || typeof value !== 'object') return DEFAULT_RULES.slice()
-  const rules = []
-  if (value.allowBash !== false) rules.push('bash')
-  if (value.allowPwsh !== false) rules.push('pwsh')
-  if (value.allowCmd === true) rules.push('cmd')
-  return rules.length > 0 ? rules : DEFAULT_RULES.slice()
-}
-
-function readAllow(ctx) {
+/**
+ * 从实时配置读取放行设置。
+ * @param {object} config 插件配置（字段为 volatile 引用）。
+ * @returns {{ rules: string[], allowFsOutside: boolean }} 归一化后的放行设置。
+ */
+function readAllow(config) {
+  let rules = DEFAULT_RULES.slice()
+  let allowFsOutside = false
   try {
-    const settings = ctx.get('settings')
-    const value = settings && typeof settings.get === 'function' ? settings.get(SETTINGS_NAMESPACE) : undefined
-    return {
-      rules: rulesFromValue(value),
-      allowFsOutside: !!(value && value.allowFsOutside === true),
-    }
+    const raw = config && config.rules && typeof config.rules.get === 'function' ? config.rules.get() : undefined
+    // 数组本身是配置值：空数组表示“没有规则”，不回退默认值。
+    if (Array.isArray(raw)) rules = raw.map((item) => String(item || '').trim()).filter(Boolean)
   } catch {
-    return { rules: DEFAULT_RULES.slice(), allowFsOutside: false }
+    /* 读取失败时保留默认规则 */
   }
+  try {
+    const raw = config && config.allowFsOutside && typeof config.allowFsOutside.get === 'function'
+      ? config.allowFsOutside.get()
+      : undefined
+    allowFsOutside = raw === true
+  } catch {
+    /* 读取失败时保持关闭 */
+  }
+  return { rules, allowFsOutside }
 }
 
+/**
+ * 判断 argv 是否命中放行规则。
+ * @param {readonly string[]} argv 实际执行的参数数组。
+ * @param {{ rules: string[] }} allow 放行设置。
+ * @returns {boolean} 是否放行。
+ */
 function matchesAllow(argv, allow) {
   const argv0 = argv && argv[0] ? String(argv[0]) : ''
   const rules = allow && Array.isArray(allow.rules) ? allow.rules : DEFAULT_RULES
@@ -153,6 +178,12 @@ function matchesAllow(argv, allow) {
   return false
 }
 
+/**
+ * 读取会话当前选中的预设名。
+ * @param {object} ctx 插件上下文。
+ * @param {object} session 会话对象。
+ * @returns {string} 预设名，读取失败返回空串。
+ */
 function currentPreset(ctx, session) {
   const presets = ctx.permissionPresets
   if (!presets || !session) return ''
@@ -163,6 +194,12 @@ function currentPreset(ctx, session) {
   }
 }
 
+/**
+ * 从沙箱策略反查所属会话：优先用 policy.sessionId，其次回退到当前调用者。
+ * @param {object} ctx 插件上下文。
+ * @param {object} policy 沙箱策略。
+ * @returns {object|undefined} 会话对象。
+ */
 function sessionFromPolicy(ctx, policy) {
   const sessions = ctx.get('sessions')
   if (!sessions) return undefined
@@ -177,12 +214,23 @@ function sessionFromPolicy(ctx, policy) {
   return undefined
 }
 
+/**
+ * 本次调用是否处于 `workspace-write++` 预设下。
+ * @param {object} ctx 插件上下文。
+ * @param {object} policy 沙箱策略。
+ * @returns {boolean} 是否启用放行逻辑。
+ */
 function plusActive(ctx, policy) {
   const session = sessionFromPolicy(ctx, policy)
   if (!session) return false
   return currentPreset(ctx, session) === PRESET_ID
 }
 
+/**
+ * 把 `workspace-write++` 补进运行时预设表；已存在则只刷新描述。
+ * @param {object} presets permissionPresets 服务。
+ * @returns {boolean} 是否实际新增了表项。
+ */
 function ensurePreset(presets) {
   if (!presets || !presets.presets || typeof presets.presets !== 'object') return false
   const table = presets.presets
@@ -191,9 +239,8 @@ function ensurePreset(presets) {
     return false
   }
   const ordered = {}
-  const keys = Object.keys(table)
   let inserted = false
-  for (const key of keys) {
+  for (const key of Object.keys(table)) {
     ordered[key] = table[key]
     if (key === 'workspace-write') {
       ordered[PRESET_ID] = { ...PLUS_SPEC }
@@ -206,15 +253,35 @@ function ensurePreset(presets) {
   return true
 }
 
-export function apply(ctx) {
+/**
+ * 插件入口。
+ * @param {object} ctx 插件上下文。
+ * @param {object} config 已校验的插件配置（volatile 字段为引用）。
+ */
+export function apply(ctx, config) {
+  // 本插件自带设置页，关闭 Settings 的自动表单生成。
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+  })
+
   ctx.effect(() => {
     const added = ensurePreset(ctx.permissionPresets)
-    if (added) console.log(`${TAG} inserted preset ${PRESET_ID} into the live table`)
-    else console.log(`${TAG} preset ${PRESET_ID} already in the table`)
+    if (added) {
+      console.log(`${TAG} inserted preset ${PRESET_ID} into the live table`)
+      // 预设目录变化需要通知客户端刷新选择器。
+      try {
+        if (typeof ctx.permissionPresets.emitCatalogChanged === 'function') ctx.permissionPresets.emitCatalogChanged()
+      } catch {
+        /* 通知失败不影响功能 */
+      }
+    } else {
+      console.log(`${TAG} preset ${PRESET_ID} already in the table`)
+    }
     return () => {
       if (!added) return
       try {
         delete ctx.permissionPresets.presets[PRESET_ID]
+        if (typeof ctx.permissionPresets.emitCatalogChanged === 'function') ctx.permissionPresets.emitCatalogChanged()
       } catch {
         /* ignore */
       }
@@ -226,8 +293,8 @@ export function apply(ctx) {
     if (!sandbox || typeof sandbox.confine !== 'function') return () => {}
     const hadOwn = Object.prototype.hasOwnProperty.call(sandbox, 'confine')
     const original = sandbox.confine
-    sandbox.confine = function confinePlus(argv, policy) {
-      const allow = readAllow(ctx)
+    sandbox.confine = function confinePlus(argv, policy, signal) {
+      const allow = readAllow(config)
       const exe = basenameOf(argv && argv[0] ? String(argv[0]) : '')
       if (plusActive(ctx, policy) && matchesAllow(argv, allow)) {
         console.log(`${TAG} skip process sandbox for ${exe}`)
@@ -238,7 +305,7 @@ export function apply(ctx) {
           runnerFailureRules: [],
         }
       }
-      return original.call(this, argv, policy)
+      return original.call(this, argv, policy, signal)
     }
     return () => {
       if (hadOwn) sandbox.confine = original
@@ -256,7 +323,7 @@ export function apply(ctx) {
       const originalEdit = fs.editText
       function widen(policy) {
         if (!policy || typeof policy !== 'object') return policy
-        const allow = readAllow(ctx)
+        const allow = readAllow(config)
         if (!allow.allowFsOutside || !plusActive(ctx, policy)) return policy
         if (policy.mode === 'danger-full-access') return policy
         const next = { mode: 'danger-full-access', workspaceRoot: policy.workspaceRoot }
@@ -278,27 +345,6 @@ export function apply(ctx) {
     }, `${name}: wrap fs writes`)
   })
 
-  ctx.inject(['settings'], (sctx) => {
-    Promise.all([
-      importPeer('@deepseek-ai/dsh-settings'),
-      importPeer('@deepseek-ai/schemastery'),
-    ]).then(([ds, sm]) => {
-      const settings = sctx.settings
-      if (!settings || typeof settings.register !== 'function') return
-      const Schema = sm.default || sm
-      const ns = typeof ds.settingsNamespace === 'function'
-        ? ds.settingsNamespace(SETTINGS_NAMESPACE)
-        : SETTINGS_NAMESPACE
-      settings.register(ns, Schema.object({
-        rules: Schema.array(Schema.string()).default(DEFAULT_RULES.slice()),
-        allowFsOutside: Schema.boolean().default(false),
-      }))
-      console.log(`${TAG} settings namespace registered: ${SETTINGS_NAMESPACE}`)
-    }).catch((error) => {
-      console.log(`${TAG} settings registration failed: ${error && error.stack ? error.stack : error}`)
-    })
-  })
-
   ctx.inject(['systemPrompt'], (spCtx) => {
     const systemPrompt = spCtx.systemPrompt
     if (!systemPrompt || typeof systemPrompt.context !== 'function') return
@@ -306,7 +352,7 @@ export function apply(ctx) {
       name: 'workspace-write-plus',
       order: 880,
       text() {
-        const allow = readAllow(ctx)
+        const allow = readAllow(config)
         const listed = allow.rules.length > 0 ? allow.rules.join(', ') : 'nothing'
         const extra = allow.allowFsOutside ? '; file writes outside the workspace are also allowed' : ''
         return [
@@ -320,4 +366,3 @@ export function apply(ctx) {
     }), `${name}: prompt context`)
   })
 }
-
