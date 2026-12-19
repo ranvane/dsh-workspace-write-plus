@@ -1,6 +1,6 @@
-# 适配 DSH 0.2.x 的修改说明
+# 适配 DSH 新版 API 的修改说明
 
-本文件记录 `dsh-workspace-write-plus` 从旧宿主 API 迁移到 DSH **0.2.2-rc.1 及以上** 的改动，供本仓库（[ranvane/dsh-workspace-write-plus](https://github.com/ranvane/dsh-workspace-write-plus)）长期维护参考。
+本文件记录 `dsh-workspace-write-plus` 从旧宿主 API 迁移到 DSH **0.2.2-rc.1 及以上**、再到 **0.3.x** 的改动，供本仓库（[ranvane/dsh-workspace-write-plus](https://github.com/ranvane/dsh-workspace-write-plus)）长期维护参考。当前版本 0.4.0 适配 DSH `0.3.0-rc.4` 起。
 
 ## 一、代码位置
 
@@ -151,3 +151,52 @@ DSH 0.2.x 删除了旧的「运行时注册 settings 命名空间」模型，并
 - 只要 `SettingsForms` 仍是「Config + volatile → 自动派生表单」模型，读取方式保持不变。
 - 若未来再次改名 slot 或 `configForms`，优先查 `@deepseek-ai/dsh-cordis-client-runner` 里的 slot 目录（`key:` 列表），以及 `@deepseek-ai/dsh-client-ui-settings` 的 `ConfigForms` 类型声明。
 - `permissionPresets.presets` 是运行时表；若某版本把它改成只读，预设注入要改为在 `cordis.patch.yml` 里声明（当前补丁已经声明，注入只是兜底）。
+
+## 八、适配 DSH 0.3.x（0.4.0）
+
+适配目标：运行中的 DSH `0.3.0-rc.4`，`engines.dsh` 改为 `^0.3.0-rc.4`。旧的 `>=0.2.2-rc.1` 不匹配 0.3.0 的 prerelease（`semver.satisfies('0.3.0-rc.4', '>=0.2.2-rc.1')` 为 `false`），宿主会以 `incompatible-version` 拒绝加载插件。
+
+### 1. 预设目录变更通知
+
+`PermissionPresetService.emitCatalogChanged()` 在 0.3.x 变为私有方法，插件改为通过 `ctx.emit('permission-presets/catalog-changed')` 通知客户端。该事件在 `dsh-permission-presets/types.ts` 中有 `@mode emit` 声明，并在 `dsh-api-remotes/src/remote-events.ts` 的转发白名单里，客户端的权限选择器订阅它刷新目录。
+
+`ctx.emit()` 会把监听器的同步异常聚合为 `AggregateError` 抛出（见升级指南「`ctx.emit()` isolates listener errors」），所以调用处仍包 `try/catch`：通知失败只影响选择器刷新，不影响预设功能。`permissionPresets.presets` 仍是普通对象（构造函数里 `this.presets = config.presets`），运行时补齐表项的兜底逻辑不变。
+
+### 2. 文件变更方法的沙箱策略参数
+
+0.3.x 的文件变更方法统一在参数末尾携带 `SandboxExecutionPolicy`，且都受 `dsh-fs-sandbox` 的 `checkedTarget` 门禁：
+
+| 方法 | 策略参数下标（0 起） |
+|---|---|
+| `writeText(target, content, expected?, signal?, policy?)` | 4 |
+| `writeBytes(target, data, expected?, signal?, policy?)` | 4 |
+| `editText(target, edit, expected?, signal?, policy?)` | 4 |
+| `patchText(target, hunks, expected?, signal?, policy?)` | 4 |
+| `deleteFile(target, expected?, signal?, policy?)` | 3 |
+| `moveFile(source, destination, options, signal?, policy?)` | 4 |
+
+0.3.1 只包装了 `writeText` / `editText`：`writeBytes`、`apply_patch`（走 `patchText`）、删除（`deleteFile`）和移动（`moveFile`）不会受「工作区外写文件」开关影响。0.4.0 把六个方法一起包装：用一张「方法名 → 策略下标」表，在调用前把策略参数替换为 `widen()` 的结果，其余参数原样转发。`widen()` 用 `{ ...policy, mode: 'danger-full-access' }` 保留 `additionalWritableRoots`、`sessionId` 等全部字段；因为 `read-only` 会被 `checkedTarget` 直接拒绝，只有把 mode 提升为 `danger-full-access` 才能越过工作区检查，而开关仍只在会话当前选中 `workspace-write++` 时生效。`fs/write-intent` 一类 waterfall 是版本守卫，不是沙箱策略入口，无需包装。
+
+dispose 时按「原方法是否实例自有属性」决定恢复还是删除，与 `confine` 的包装方式一致；只包装实际存在的方法。
+
+### 3. 进程沙箱返回值
+
+`ConfinedArgv`（`dsh-sandbox/src/index.ts`）在 0.3.x 包含 `argv`、`enforcement`（`'full' | 'partial'`）、`denialSignatures`、`runnerFailureRules`，插件绕过时返回的对象字段已对齐，无需修改。`confine(argv, policy, signal)` 的调用点仍然 `await`，包装器同步返回普通对象依旧可用。
+
+### 4. 依赖与清单
+
+- `package.json` 版本 `0.4.0`，`engines.dsh` `^0.3.0-rc.4`（按 `dsh-version.md`：以运行版本为下界、保留 prerelease 后缀）。
+- peerDependencies：`@deepseek-ai/cordis` `~4.2.1`、`@deepseek-ai/schemastery` `~3.20.1`（宿主 0.3.0-rc.4 实际携带的版本）。
+- `dsh.plugin.json` 的 `version` 与 `engines.dsh` 同步。
+- `cordis.patch.yml` 无需改动。
+
+### 5. 客户端
+
+0.3.x 升级指南没有涉及客户端插槽、`configForms` 或手写 `ModuleLoader` bundle 的破坏性变更。`settings.section`、`plugins.item`、`ctx.configForms.get/whileServed`、`ctx.settings.configure({ auto: false })` 等用法与 `dsh-client-ui-settings-agent-loop` 的现有写法一致，保持不变。客户端只把启动日志版本改为 `v0.4.0`，并把「工作区外写文件」的提示文案从 write/edit 扩展到 write/edit/patch/delete/move。
+
+### 6. 升级后自检
+
+- 宿主日志出现 `[workspace-write-plus] preset workspace-write++ already in the table`（或 inserted）。
+- 设置页与插件页能读写规则（`configForms` 正常）。
+- 选中「工作区修改++」时，`apply_patch` / 删除 / 移动 / 写文件在打开「工作区外写文件」后都能落到工作区外，关闭后恢复 `[sandbox: …]` 拒绝。
+- 切换预设或卸载插件后，`fs` 的六个方法与 `sandbox.confine` 恢复为原实现。

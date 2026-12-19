@@ -5,7 +5,7 @@
 这是 [yzxxy010/dsh-workspace-write-plus](https://github.com/yzxxy010/dsh-workspace-write-plus) 的**修改版**，维护在 [ranvane/dsh-workspace-write-plus](https://github.com/ranvane/dsh-workspace-write-plus)，公开可读。
 
 - **上游**：原作者 yzxxy010 的插件，提供第四档权限预设「工作区修改++」。
-- **为什么有这个仓库**：DSH 升到 `0.2.x` 后改了 Settings 与客户端插槽的 API，上游版本在设置页读不到配置，所以这里按新 API 重写了宿主半侧与浏览器半侧，并修了保存流程。逐项差异见 [ADAPTATION.md](./ADAPTATION.md)。
+- **为什么有这个仓库**：DSH 升到 `0.2.x` 后改了 Settings 与客户端插槽的 API，上游版本在设置页读不到配置，所以这里按新 API 重写了宿主半侧与浏览器半侧，并修了保存流程；`0.3.x` 后又适配了文件夹变更接口与权限目录事件。逐项差异见 [ADAPTATION.md](./ADAPTATION.md)。
 - **和上游的关系**：功能定位一致，代码已经分叉。上游若继续更新，不会自动合并到这里；遇到问题请提到本仓库的 Issues，而不是上游。
 
 只想要插件本身、不关心这段来历的，直接看下面的「安装」。
@@ -24,7 +24,7 @@ fatal error - couldn't create signal pipe, Win32 error 5
 
 它不是「完全访问」。不想把整个磁盘交给模型的时候用这一档。
 
-> **版本要求：DSH `>= 0.2.2-rc.1`。** 0.2.x 改了 Settings 与客户端插槽的 API，本仓库的 0.3.0 已按新 API 重写；旧版 0.2.0 在 0.2.x 宿主上设置页会读不到配置。迁移细节见 [ADAPTATION.md](./ADAPTATION.md)。
+> **版本要求：DSH `^0.3.0-rc.4`（0.3.0 系列）。** 本仓库 0.4.0 适配 0.3.0-rc.4 起的宿主：文件写入方法改为 5 参并新增 patch/delete/move，预设目录变更改发公开事件；更早的 DSH 0.2.x 请用 0.3.1。迁移细节见 [ADAPTATION.md](./ADAPTATION.md)。
 
 ## 安装
 
@@ -63,7 +63,7 @@ dsh plugin --profile web add https://github.com/ranvane/dsh-workspace-write-plus
 
 名单留空的话，所有程序仍走进程沙箱——等于这一档退化成「工作区写入、但不弹审批」。
 
-另外还有一个单独开关：**工作区外写文件**。默认关。打开后，write / edit 也可以写到工作区外面。这和放行 Shell 不是一回事，按需再开。
+另外还有一个单独开关：**工作区外写文件**。默认关。打开后，write / edit / patch（含 `apply_patch`）/ delete / move 都可以落到工作区外面。这和放行 Shell 不是一回事，按需再开。
 
 ## 和另外三档
 
@@ -83,16 +83,20 @@ dsh-workspace-write-plus/
 ├── src/
 │   ├── index.js          # 宿主半侧：预设注入、进程沙箱放行、fs 放行、系统提示词
 │   └── client.js         # 浏览器半侧：设置页与插件页卡片
+├── scripts/
+│   └── test-glob.mjs     # 通配符规则的自测脚本
 ├── cordis.patch.yml      # 覆盖权限预设表 + 插入插件行
 ├── dsh.plugin.json       # 插件清单
 ├── package.json
 ├── README.md
-├── ADAPTATION.md         # 0.2.x API 迁移说明
+├── ADAPTATION.md         # 0.2.x / 0.3.x API 迁移说明
+├── AGENTS.md             # 维护者说明
 └── LICENSE
 ```
 
 ## 更新日志
 
+- **0.4.0（2026-12-19）**：适配 DSH 0.3.0-rc.4。`engines.dsh` 改为 `^0.3.0-rc.4`，peerDependencies 对齐宿主的 cordis 4.2.1 / schemastery 3.20.1；预设目录变更由私有的 `emitCatalogChanged()` 改为 `ctx.emit('permission-presets/catalog-changed')`；「工作区外写文件」开关的包装从 writeText/editText 扩展到 writeBytes/patchText/deleteFile/moveFile；客户端刷新版本号与提示文案。
 - **文档（2026-11-25）**：开头补上「这个仓库是什么」——上游来源、分叉原因、与上游的关系；安装命令改为本仓库的固定地址，去掉 `<你的账号>` 占位符。
 - **0.3.1（2026-11-24）**：修复保存。写入前跳过无变化的提交，写入期间禁用控件，失败时保留草稿并显示原因；只读 profile 给出提示。新增「保存失败排查」到 `ADAPTATION.md`。
 - **0.3.0（2026-11-24）**：适配 DSH 0.2.x。Settings 改为 `Config` + `.volatile()` 派生表单，客户端改用 `ctx.configForms` 与 `plugins.item` 插槽；删除 `settings.register/get`、`settingsScope` 依赖；修正默认放行名单里误写成 `python` 的笔误；新增 `ADAPTATION.md`。

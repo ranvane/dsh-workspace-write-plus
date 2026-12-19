@@ -1,7 +1,7 @@
 /**
  * dsh-workspace-write-plus — browser half (hand-written ModuleLoader bundle).
  *
- * 适配说明（DSH 0.2.x）：
+ * 适配说明（DSH 0.2.x 起，0.3.x 客户端 API 无变化）：
  * - `settingsScope` 服务已删除，改用 `ctx.configForms.get(<Loader 行 id>)` 读写
  *   由插件 Config schema 派生的表单字段。
  * - 插件页卡片 slot 由 `settings.plugin.item` 改名为 `plugins.item`。
@@ -39,7 +39,7 @@ window.__ModuleLoader__.load({
       "allow.placeholder": "例如 python、bash、pwsh、aa、**/Git/bin/bash.exe",
       "allow.empty": "没有规则时，所有程序仍走进程沙箱。",
       "allow.fs": "工作区外写文件",
-      "allow.fsHint": "危险：让 write/edit 也按 full 放行。默认保留工作区边界。",
+      "allow.fsHint": "危险：让 write / edit / patch / delete / move 也按 full 放行。默认保留工作区边界。",
       cardDesc: "用通配符配置「工作区修改++」放行的进程沙箱",
       error: "保存失败",
       errorHint: "Host 拒绝了这次写入。请确认已重启 DSH 让宿主半侧加载新代码；仍失败请查看宿主日志。",
@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
       "allow.placeholder": "e.g. python, bash, pwsh, aa, **/Git/bin/bash.exe",
       "allow.empty": "With no rules, every process still goes through the sandbox.",
       "allow.fs": "Write outside the workspace",
-      "allow.fsHint": "Dangerous: also treat write/edit as full access. Off by default.",
+      "allow.fsHint": "Dangerous: also treat write / edit / patch / delete / move as full access. Off by default.",
       cardDesc: "Wildcard process-sandbox bypasses for 工作区修改++",
       error: "save failed",
       errorHint: "The Host refused this write. Restart DSH so the host half loads the new code, then retry; if it still fails, check the host log.",
@@ -345,7 +345,7 @@ window.__ModuleLoader__.load({
       var t = ctx.locale.bind(NS)
       var form = ctx.configForms.get(ENTRY_ID)
       // 便于在浏览器控制台确认加载的是新版客户端 bundle。
-      try { console.info(TAG + " v0.3.1 entry=" + ENTRY_ID) } catch (error) { /* ignore */ }
+      try { console.info(TAG + " v0.4.0 entry=" + ENTRY_ID) } catch (error) { /* ignore */ }
 
       ctx.effect(function () {
         var disposeStyle = ensureStyles()

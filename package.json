@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-write-plus",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "DSH 权限预设 workspace-write++：工作区内写文件，可在设置里配置放行 Git Bash / PowerShell 等进程沙箱（修复 Windows ACL 下 MSYS 内存映射错误）。",
   "type": "module",
   "main": "./src/index.js",
@@ -10,7 +10,7 @@
   },
   "engines": {
     "node": ">=18",
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {
@@ -50,7 +50,7 @@
   "homepage": "https://github.com/ranvane/dsh-workspace-write-plus#readme",
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/schemastery": "~3.20.1"
   }
 }

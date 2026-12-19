@@ -1,13 +1,17 @@
 /**
- * dsh-workspace-write-plus — host half (DSH 0.2.x API).
+ * dsh-workspace-write-plus — host half (DSH 0.3.x API).
  *
  * 适配说明：
  * - 新版 Settings 不再提供 `register(namespace, schema)` / `get(namespace)`，
  *   插件改为导出 `Config`（字段带 `.volatile()`），由 Loader 的配置行自动派生表单，
  *   业务代码通过 `config.<field>.get()` 读取实时值。
- * - `sandbox.confine(argv, policy, signal)` 仍是进程沙箱入口，这里在选中
- *   `workspace-write++` 且命中放行规则时直接返回未包装的 argv。
- * - `permissionPresets.presets` 仍是普通对象，可在运行时补齐预设表。
+ * - `sandbox.confine(argv, policy, signal)` 仍是进程沙箱入口，返回的
+ *   `ConfinedArgv`（argv / enforcement / denialSignatures / runnerFailureRules）
+ *   字段与 0.3.x 对齐；在选中 `workspace-write++` 且命中放行规则时直接返回未包装的 argv。
+ * - `permissionPresets.presets` 仍是普通对象，可在运行时补齐预设表；0.3.x 起
+ *   `emitCatalogChanged` 变为私有，目录变更改发公开事件 `permission-presets/catalog-changed`。
+ * - 文件变更方法统一为 5 参签名（末尾是 `SandboxExecutionPolicy`），这里同时包装
+ *   writeText / writeBytes / editText / patchText / deleteFile / moveFile。
  */
 
 import z from '@deepseek-ai/schemastery'
@@ -254,6 +258,20 @@ function ensurePreset(presets) {
 }
 
 /**
+ * 通知权限目录已变化，让客户端刷新预设选择器。
+ * 0.3.x 起 `emitCatalogChanged` 是私有方法，改为发射公开事件。
+ * 监听器同步抛错会被 cordis 聚合为 AggregateError，所以这里仍要兜住。
+ * @param {object} ctx 插件上下文。
+ */
+function notifyCatalog(ctx) {
+  try {
+    if (typeof ctx.emit === 'function') ctx.emit('permission-presets/catalog-changed')
+  } catch {
+    /* 通知失败不影响功能 */
+  }
+}
+
+/**
  * 插件入口。
  * @param {object} ctx 插件上下文。
  * @param {object} config 已校验的插件配置（volatile 字段为引用）。
@@ -269,11 +287,7 @@ export function apply(ctx, config) {
     if (added) {
       console.log(`${TAG} inserted preset ${PRESET_ID} into the live table`)
       // 预设目录变化需要通知客户端刷新选择器。
-      try {
-        if (typeof ctx.permissionPresets.emitCatalogChanged === 'function') ctx.permissionPresets.emitCatalogChanged()
-      } catch {
-        /* 通知失败不影响功能 */
-      }
+      notifyCatalog(ctx)
     } else {
       console.log(`${TAG} preset ${PRESET_ID} already in the table`)
     }
@@ -281,10 +295,10 @@ export function apply(ctx, config) {
       if (!added) return
       try {
         delete ctx.permissionPresets.presets[PRESET_ID]
-        if (typeof ctx.permissionPresets.emitCatalogChanged === 'function') ctx.permissionPresets.emitCatalogChanged()
       } catch {
         /* ignore */
       }
+      notifyCatalog(ctx)
     }
   }, `${name}: ensure preset`)
 
@@ -315,34 +329,51 @@ export function apply(ctx, config) {
 
   ctx.inject(['fs'], (fsCtx) => {
     const fs = fsCtx.fs
-    if (!fs || typeof fs.writeText !== 'function' || typeof fs.editText !== 'function') return
+    if (!fs) return
+    /**
+     * 各变更方法里沙箱策略参数的下标（DSH 0.3.x 统一 5 参，策略在最后）；
+     * deleteFile 没有内容参数，所以策略落在第 4 参（下标 3）。
+     */
+    const POLICY_ARG = {
+      writeText: 4,
+      writeBytes: 4,
+      editText: 4,
+      patchText: 4,
+      deleteFile: 3,
+      moveFile: 4,
+    }
+    const present = Object.keys(POLICY_ARG).filter((key) => typeof fs[key] === 'function')
+    if (present.length === 0) return
     fsCtx.effect(() => {
-      const hadWrite = Object.prototype.hasOwnProperty.call(fs, 'writeText')
-      const hadEdit = Object.prototype.hasOwnProperty.call(fs, 'editText')
-      const originalWrite = fs.writeText
-      const originalEdit = fs.editText
+      const originals = {}
+      for (const key of present) {
+        originals[key] = {
+          hadOwn: Object.prototype.hasOwnProperty.call(fs, key),
+          fn: fs[key],
+        }
+      }
       function widen(policy) {
         if (!policy || typeof policy !== 'object') return policy
         const allow = readAllow(config)
         if (!allow.allowFsOutside || !plusActive(ctx, policy)) return policy
         if (policy.mode === 'danger-full-access') return policy
-        const next = { mode: 'danger-full-access', workspaceRoot: policy.workspaceRoot }
-        if (policy.sessionId !== undefined) next.sessionId = policy.sessionId
-        return next
+        return { ...policy, mode: 'danger-full-access' }
       }
-      fs.writeText = function writeTextPlus(target, content, expected, signal, sandboxPolicy) {
-        return originalWrite.call(this, target, content, expected, signal, widen(sandboxPolicy))
-      }
-      fs.editText = function editTextPlus(target, edit, expected, signal, sandboxPolicy) {
-        return originalEdit.call(this, target, edit, expected, signal, widen(sandboxPolicy))
+      for (const key of present) {
+        const original = originals[key].fn
+        const index = POLICY_ARG[key]
+        fs[key] = function (...args) {
+          args[index] = widen(args[index])
+          return original.apply(this, args)
+        }
       }
       return () => {
-        if (hadWrite) fs.writeText = originalWrite
-        else delete fs.writeText
-        if (hadEdit) fs.editText = originalEdit
-        else delete fs.editText
+        for (const key of present) {
+          if (originals[key].hadOwn) fs[key] = originals[key].fn
+          else delete fs[key]
+        }
       }
-    }, `${name}: wrap fs writes`)
+    }, `${name}: wrap fs mutations`)
   })
 
   ctx.inject(['systemPrompt'], (spCtx) => {
@@ -354,7 +385,7 @@ export function apply(ctx, config) {
       text() {
         const allow = readAllow(config)
         const listed = allow.rules.length > 0 ? allow.rules.join(', ') : 'nothing'
-        const extra = allow.allowFsOutside ? '; file writes outside the workspace are also allowed' : ''
+        const extra = allow.allowFsOutside ? '; write, edit, patch, delete and move may target paths outside the workspace' : ''
         return [
           'A 工作区修改++ permission (table key workspace-write++) is available in the Permissions picker (same control as read-only / workspace-write / danger-full-access).',
           'While that preset is selected: file tools stay limited to the workspace unless the outside-workspace write allowlist is on; allowlisted shells skip the Windows process sandbox so Git Bash/MSYS mmap and named pipes work.',
