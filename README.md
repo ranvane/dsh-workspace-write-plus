@@ -38,6 +38,22 @@ dsh plugin --profile web add https://github.com/ranvane/dsh-workspace-write-plus
 
 想改代码自己用，先 fork 本仓库，再把上面的 URL 换成你自己的账号。改完的版本请自行改 `package.json` 里的 `name`，否则会和本仓库的安装记录撞名。
 
+## 更新
+
+本仓库通过 GitHub 地址安装，没有发布到 npm。pnpm 会把首次拉取的提交固定在 profile 的 `pnpm-lock.yaml` 里，所以重跑 `add`（同一地址）、`install` 或升级 DSH 都不会取到新代码，必须显式刷新这个依赖：
+
+```sh
+dsh plugin --profile web update dsh-workspace-write-plus
+```
+
+然后重启 DSH，让宿主半侧重新加载新代码。如果只想临时固定到某个提交（例如退回旧版），把地址换成带完整提交号的形式重新安装：
+
+```sh
+dsh plugin --profile web add "git+https://github.com/ranvane/dsh-workspace-write-plus#<完整提交号>"
+```
+
+更新后确认 `~/.dsh/profiles/web/node_modules/dsh-workspace-write-plus/package.json` 里的 `version` 已变成新版本（当前是 `0.4.0`）。如果跨了一个不兼容的 DSH 大版本，先核对插件的 `engines.dsh` 范围；不匹配时宿主会拒绝加载并提示用 `allow-version` 确认风险。更新失败或取到不兼容的版本时，profile 的 `package.json` 与 `pnpm-lock.yaml` 会被恢复，重跑 `dsh plugin --profile web install` 即可回到原来的版本。
+
 ## 怎么用
 
 1. 选中 **工作区修改++**
